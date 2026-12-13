@@ -714,7 +714,8 @@ fn install_prereqs(app: tauri::AppHandle) -> Result<Value, String> {
         // 12 / Ubuntu 23.04+ is externally managed and rejects `--user`.
         let interpreter = ensure_engine_venv(&python)?;
         steps.push(format!("engine venv at {}", interpreter.display()));
-        let output = hide_console(Command::new(&interpreter))
+        let mut pip = Command::new(&interpreter);
+        let output = hide_console(&mut pip)
             .args(["-m", "pip", "install", "--upgrade"])
             .arg(&wheel)
             .output()
