@@ -9,11 +9,16 @@ import type {
   AsrApply,
   AsrStatus,
   CourseAnswer,
+  CredentialMeta,
   DoctorReport,
   DrillQueue,
   GraphPayload,
+  HuntEntry,
+  HunterStatus,
+  HunterWorkspace,
   Job,
   Note,
+  PluginMeta,
   Providers,
   QuizCheck,
   QuizQueue,
@@ -21,6 +26,7 @@ import type {
   ScanResult,
   SearchRow,
   Settings,
+  SkillMeta,
   Vault,
 } from "./types";
 
@@ -182,4 +188,66 @@ export const api = {
   stop: (id: string) => request<Job>(`/api/jobs/${id}/stop`, { method: "POST" }),
   pause: (id: string) => request<Job>(`/api/jobs/${id}/pause`, { method: "POST" }),
   resume: (id: string) => request<Job>(`/api/jobs/${id}/resume`, { method: "POST" }),
+
+  // ---- Hunter Mode -------------------------------------------------------
+  // Every call is safe against a Study vault: the API reports mode "study"
+  // and empty collections, so the UI can read it unconditionally.
+  workspace: (out: string) =>
+    request<{ workspace: HunterWorkspace; exists: boolean; hunter: boolean }>(
+      `/api/workspace${qs({ out })}`,
+    ),
+  saveWorkspace: (out: string, workspace: HunterWorkspace) =>
+    request<{ workspace: HunterWorkspace; hunter: boolean }>("/api/workspace", {
+      method: "POST",
+      body: JSON.stringify({ out, workspace }),
+    }),
+  hunterStatus: (out: string) => request<HunterStatus>(`/api/hunter/status${qs({ out })}`),
+  hunterResume: (out: string) =>
+    request<{ markdown: string; brief: Record<string, unknown> }>(
+      `/api/hunter/resume${qs({ out })}`,
+    ),
+  hunterScope: (out: string, target: string) =>
+    request<{ target: string; host: string | null; verdict: boolean; reason: string }>(
+      `/api/hunter/scope${qs({ out, target })}`,
+    ),
+  hunterLedger: (out: string, limit = 25) =>
+    request<{ count: number; entries: HuntEntry[]; pending: HuntEntry[] }>(
+      `/api/hunter/ledger${qs({ out, limit })}`,
+    ),
+  hunterNote: (out: string, message: string, intent = "note", approveAction?: string) =>
+    request<HuntEntry>("/api/hunter/note", {
+      method: "POST",
+      body: JSON.stringify({ out, message, intent, approve_action: approveAction }),
+    }),
+  hunterUnblock: (out: string, actionId: string, note = "") =>
+    request<HuntEntry>("/api/hunter/unblock", {
+      method: "POST",
+      body: JSON.stringify({ out, action_id: actionId, note }),
+    }),
+  hunterProbe: (out: string, url: string, method: "GET" | "HEAD" = "GET") =>
+    request<Record<string, unknown>>("/api/hunter/probe", {
+      method: "POST",
+      body: JSON.stringify({ out, url, method }),
+    }),
+  hunterCredentials: (out: string) =>
+    request<{ status: HunterStatus["credentials"]; credentials: CredentialMeta[] }>(
+      `/api/hunter/credentials${qs({ out })}`,
+    ),
+  hunterRegisterCredential: (
+    out: string,
+    payload: { label: string; kind?: string; secret?: string; username?: string; expires_at?: string; note?: string },
+  ) =>
+    request<CredentialMeta>("/api/hunter/credentials", {
+      method: "POST",
+      body: JSON.stringify({ out, ...payload }),
+    }),
+  hunterRemoveCredential: (out: string, label: string) =>
+    request<{ removed: boolean }>(`/api/hunter/credentials${qs({ out, label })}`, {
+      method: "DELETE",
+    }),
+  hunterSkills: (out: string) => request<{ skills: SkillMeta[] }>(`/api/hunter/skills${qs({ out })}`),
+  hunterLoadSkill: (out: string, name: string) =>
+    request<SkillMeta & { content: string }>(`/api/hunter/skills${qs({ out, name })}`),
+  hunterPlugins: (out: string) =>
+    request<{ plugins: PluginMeta[] }>(`/api/hunter/plugins${qs({ out })}`),
 };

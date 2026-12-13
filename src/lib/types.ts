@@ -250,8 +250,95 @@ export type AppConfig = {
   streakDays: string[];
 };
 
-export type BackendStatus = {
-  ready: boolean;
+export type WorkspaceMode = "study" | "hunter";
+
+export type HunterScope = {
+  allowed_domains: string[];
+  out_of_scope: string[];
+  asset_types: string[];
+  banned_tests: string[];
+};
+
+export type HunterRateLimit = {
+  requests_per_minute: number;
+  concurrency: number;
+  delay_ms: number;
+};
+
+export type HunterWorkspace = {
+  mode: WorkspaceMode;
+  scope: HunterScope;
+  rate_limit: HunterRateLimit;
+  global_arsenal: string;
+};
+
+export type HunterCredentialsStatus = {
+  backend: string;
+  available: boolean;
+  total: number;
+  configured: number;
+  manual: number;
+  expired: number;
+  expiring: number;
+};
+
+export type HunterStatus = {
+  vault: string;
+  mode: WorkspaceMode;
+  hunter: boolean;
+  scope: HunterScope;
+  rate_limit: HunterRateLimit;
+  ledger_entries: number;
+  log_bytes: number;
+  pending: number;
+  skills: number;
+  plugins: number;
+  credentials: HunterCredentialsStatus;
+  limiter: Record<string, unknown>;
+};
+
+export type HuntEntry = {
+  timestamp: string;
+  action_id: string;
+  phase: string;
+  action: string;
+  status: "success" | "failed" | "skipped" | "blocked" | "awaiting_approval" | string;
+  result_summary: string;
+  reason?: string;
+  credential_used?: string | null;
+  human_action_needed?: string;
+  status_note?: string;
+};
+
+export type CredentialMeta = {
+  label: string;
+  kind: string;
+  username?: string;
+  expires_at?: string;
+  expiry_state: "valid" | "expiring" | "expired" | "unknown";
+  configured: boolean;
+  manual: boolean;
+  env_var: string;
+  source?: string;
+};
+
+export type SkillMeta = {
+  name: string;
+  trigger: string;
+  asset_types: string[];
+  source: string;
+  path: string;
+};
+
+export type PluginMeta = {
+  name: string;
+  path: string;
+  tools: string[];
+  error: string | null;
+  loaded: boolean;
+};
+
+export type BackendStatus = {  ready: boolean;
   base: string | null;
   error: string | null;
   version: string | null;

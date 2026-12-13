@@ -14,15 +14,17 @@ import {
   Sparkles,
   Sun,
   Trash2,
+  Crosshair,
+  Shield,
   Zap,
 } from "lucide-react";
 import { useEffect, useState } from "react";
-import { Badge, Button, Card, Input, SectionHeader, Select, Spinner } from "@/components/ui";
+import { Badge, Button, Card, Input, SectionHeader, Select, Spinner, Textarea } from "@/components/ui";
 import { api } from "@/lib/api";
 import { bridge } from "@/lib/bridge";
 import { riseItem, stagger } from "@/lib/motion";
 import { useStore } from "@/lib/store";
-import type { Accent, AsrStatus, Provider, Theme } from "@/lib/types";
+import type { Accent, AsrStatus, HunterStatus, HunterWorkspace, Provider, Theme } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const accents: { id: Accent; label: string; color: string }[] = [
@@ -56,6 +58,88 @@ export function SettingsPage() {
   const [examTitle, setExamTitle] = useState(config?.examTitle ?? "");
   const [examDate, setExamDate] = useState(config?.examDate ?? "");
   const [dailyMinutes, setDailyMinutes] = useState(config?.dailyMinutes ?? 25);
+  const [hunterStatus, setHunterStatus] = useState<HunterStatus | null>(null);
+  const [hunterBusy, setHunterBusy] = useState(false);
+  const [allowedText, setAllowedText] = useState("");
+  const [deniedText, setDeniedText] = useState("");
+  const [rpm, setRpm] = useState(30);
+  const [concurrency, setConcurrency] = useState(2);
+  const [delayMs, setDelayMs] = useState(500);
+  const [arsenalPath, setArsenalPath] = useState("");
+
+  const vault = config?.vault ?? "";
+
+  useEffect(() => {
+    if (!backend.ready || !vault) {
+      setHunterStatus(null);
+      return;
+    }
+    let live = true;
+    api
+      .workspace(vault)
+      .then((data) => {
+        if (!live) return;
+        setAllowedText(data.workspace.scope.allowed_domains.join("\n"));
+        setDeniedText(data.workspace.scope.out_of_scope.join("\n"));
+        setRpm(data.workspace.rate_limit.requests_per_minute);
+        setConcurrency(data.workspace.rate_limit.concurrency);
+        setDelayMs(data.workspace.rate_limit.delay_ms);
+        setArsenalPath(data.workspace.global_arsenal);
+        return api.hunterStatus(vault).then((status) => {
+          if (live) setHunterStatus(status);
+        });
+      })
+      .catch(() => {
+        if (live) setHunterStatus(null);
+      });
+    return () => {
+      live = false;
+    };
+  }, [backend.ready, vault]);
+
+  // The backend clamps these too; clamping here keeps the inputs honest while
+  // the operator types, before anything is written to workspace.json.
+  function linesToDomains(text: string): string[] {
+    return text
+      .split(/\n|,/)
+      .map((line) => line.trim().toLowerCase())
+      .filter((line) => line.length > 0);
+  }
+
+  async function saveHunter(mode: "study" | "hunter") {
+    if (!vault) return;
+    setHunterBusy(true);
+    try {
+      const workspace: HunterWorkspace = {
+        mode,
+        scope: {
+          allowed_domains: linesToDomains(allowedText),
+          out_of_scope: linesToDomains(deniedText),
+          asset_types: hunterStatus?.scope.asset_types ?? [],
+          banned_tests: hunterStatus?.scope.banned_tests ?? [],
+        },
+        rate_limit: {
+          requests_per_minute: Math.max(1, Math.min(600, Math.round(rpm) || 30)),
+          concurrency: Math.max(1, Math.min(16, Math.round(concurrency) || 2)),
+          delay_ms: Math.max(0, Math.min(60000, Math.round(delayMs) || 0)),
+        },
+        global_arsenal: arsenalPath,
+      };
+      const saved = await api.saveWorkspace(vault, workspace);
+      const status = await api.hunterStatus(vault);
+      setHunterStatus(status);
+      setAllowedText(saved.workspace.scope.allowed_domains.join("\n"));
+      setDeniedText(saved.workspace.scope.out_of_scope.join("\n"));
+      setRpm(saved.workspace.rate_limit.requests_per_minute);
+      setConcurrency(saved.workspace.rate_limit.concurrency);
+      setDelayMs(saved.workspace.rate_limit.delay_ms);
+      setArsenalPath(saved.workspace.global_arsenal);
+    } catch {
+      // A failed save leaves the previous workspace.json in place by design.
+    } finally {
+      setHunterBusy(false);
+    }
+  }
 
   useEffect(() => {
     if (!backend.ready) {
@@ -531,6 +615,90 @@ export function SettingsPage() {
               </div>
             </div>
             <p className="text-[10px] leading-relaxed text-muted">The home cockpit uses these to size today's plan.</p>
+          </div>
+        </Card>
+      </motion.div>
+
+      <motion.div variants={riseItem}>
+        <Card className="p-4">
+          <div className="mb-3 flex items-center gap-2.5">
+            <div className="grid h-8 w-8 place-items-center rounded-lg bg-accent/10 text-accent"><Crosshair className="h-4 w-4" /></div>
+            <p className="text-[13px] font-semibold">Hunter mode</p>
+            <Badge tone={hunterStatus?.hunter ? "good" : "muted"} className="ml-auto">
+              {hunterStatus?.hunter ? "hunter" : "study"}
+            </Badge>
+          </div>
+          <p className="mb-3 text-[11px] leading-relaxed text-muted">
+            A study vault leaves every hunting surface inert. Enabling hunter mode writes{" "}
+            <span className="font-mono text-[10px]">.shellslatee/workspace.json</span> and scopes every network action to the
+            domains below.
+          </p>
+          <div className="space-y-3">
+            <div className="space-y-1">
+              <label className="text-[11px] uppercase tracking-wider text-muted">Allowed domains</label>
+              <Textarea
+                rows={3}
+                value={allowedText}
+                onChange={(event) => setAllowedText(event.target.value)}
+                placeholder={"example.com\n*.example.com\n10.0.0.0/24"}
+                className="font-mono text-[11px]"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="text-[11px] uppercase tracking-wider text-muted">Out of scope (always wins)</label>
+              <Textarea
+                rows={2}
+                value={deniedText}
+                onChange={(event) => setDeniedText(event.target.value)}
+                placeholder="legacy.example.com"
+                className="font-mono text-[11px]"
+              />
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              <div className="space-y-1">
+                <label className="text-[11px] uppercase tracking-wider text-muted">Req / min</label>
+                <Input type="number" min={1} max={600} value={rpm} onChange={(event) => setRpm(Number(event.target.value))} />
+              </div>
+              <div className="space-y-1">
+                <label className="text-[11px] uppercase tracking-wider text-muted">Concurrency</label>
+                <Input type="number" min={1} max={16} value={concurrency} onChange={(event) => setConcurrency(Number(event.target.value))} />
+              </div>
+              <div className="space-y-1">
+                <label className="text-[11px] uppercase tracking-wider text-muted">Delay ms</label>
+                <Input type="number" min={0} max={60000} value={delayMs} onChange={(event) => setDelayMs(Number(event.target.value))} />
+              </div>
+            </div>
+            <div className="space-y-1">
+              <label className="text-[11px] uppercase tracking-wider text-muted">Global arsenal (optional)</label>
+              <Input
+                value={arsenalPath}
+                onChange={(event) => setArsenalPath(event.target.value)}
+                placeholder="~/arsenal — shared skills folder"
+                className="font-mono text-[11px]"
+              />
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button variant="outline" size="sm" loading={hunterBusy} onClick={() => void saveHunter(hunterStatus?.hunter ? "hunter" : "study")}>
+                Save settings
+              </Button>
+              {hunterStatus?.hunter ? (
+                <Button variant="ghost" size="sm" disabled={hunterBusy} onClick={() => void saveHunter("study")} icon={<Shield className="h-3.5 w-3.5" />}>
+                  Disable hunter
+                </Button>
+              ) : (
+                <Button variant="ghost" size="sm" disabled={hunterBusy} onClick={() => void saveHunter("hunter")} icon={<Crosshair className="h-3.5 w-3.5" />}>
+                  Enable hunter
+                </Button>
+              )}
+            </div>
+            {hunterStatus && (
+              <div className="grid gap-1 rounded-xl bg-bg/60 p-3 font-mono text-[10px] text-muted">
+                <div className="flex justify-between gap-3"><span>ledger</span><span>{hunterStatus.ledger_entries} entries</span></div>
+                <div className="flex justify-between gap-3"><span>pending</span><span>{hunterStatus.pending}</span></div>
+                <div className="flex justify-between gap-3"><span>skills / plugins</span><span>{hunterStatus.skills} / {hunterStatus.plugins}</span></div>
+                <div className="flex justify-between gap-3"><span>credentials</span><span>{hunterStatus.credentials.configured} set · {hunterStatus.credentials.manual} manual</span></div>
+              </div>
+            )}
           </div>
         </Card>
       </motion.div>
