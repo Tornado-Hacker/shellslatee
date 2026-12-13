@@ -1377,6 +1377,14 @@ def serve(host: str, port: int, web: Path | None = None) -> int:
     asr_setup.bootstrap()
     if web is not None:
         WEB_DIST = web.expanduser().resolve()
+    else:
+        # The frontend build drops into the repo-root dist/, and the engine may
+        # be running from a venv where its own web/dist does not exist. Prefer
+        # the sibling repo build so `shellslatee serve` shows the UI without a
+        # --web flag on a source checkout.
+        repo_dist = REPO_ROOT.parent / "dist"
+        if (repo_dist / "index.html").is_file():
+            WEB_DIST = repo_dist
     httpd = ThreadingHTTPServer((host, port), Handler)
     httpd.daemon_threads = True
     bound_port = httpd.server_address[1]
