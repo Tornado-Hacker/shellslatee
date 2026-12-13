@@ -413,6 +413,73 @@ fn engine_from_user_scripts() -> Option<PathBuf> {
     None
 }
 
+// ---- engine venv -----------------------------------------------------------
+//
+// Debian 12, Ubuntu 23.04+ and every current Fedora ship a Python that refuses
+// `pip install --user` (PEP 668, "externally managed environment"). The Windows
+// installer is not affected, but a Linux user who gets the app from a tarball
+// has no sensible way to satisfy the old flow. So on every non-Windows host the
+// engine installs into a private venv under the config dir, and the backend is
+// spawned from that interpreter. This keeps the system Python untouched, which
+// is exactly what PEP 668 is asking for.
+fn engine_venv() -> PathBuf {
+    config_home().join("venv")
+}
+
+fn venv_python() -> PathBuf {
+    let venv = engine_venv();
+    if cfg!(windows) {
+        venv.join("Scripts").join("python.exe")
+    } else {
+        venv.join("bin").join("python3")
+    }
+}
+
+fn venv_exists() -> bool {
+    venv_python().is_file()
+}
+
+/// The console script a venv install creates. `pip install` writes it next to
+/// the interpreter, so spawning it is the same shape as the PATH install.
+fn venv_engine_bin() -> PathBuf {
+    let venv = engine_venv();
+    if cfg!(windows) {
+        venv.join("Scripts").join("shellslatee.exe")
+    } else {
+        venv.join("bin").join("shellslatee")
+    }
+}
+
+/// Ensure a venv exists and return its interpreter. Idempotent: an existing venv
+/// is reused without touching it.
+fn ensure_engine_venv(base_python: &[String]) -> Result<PathBuf, String> {
+    if venv_exists() {
+        return Ok(venv_python());
+    }
+    let venv = engine_venv();
+    if let Some(parent) = venv.parent() {
+        fs::create_dir_all(parent).map_err(|error| format!("could not create {}: {error}", parent.display()))?;
+    }
+    let mut command = Command::new(&base_python[0]);
+    for arg in &base_python[1..] {
+        command.arg(arg);
+    }
+    let output = hide_console(&mut command)
+        .args(["-m", "venv"])
+        .arg(&venv)
+        .output()
+        .map_err(|error| format!("could not run `python -m venv`: {error}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "could not create the engine venv at {}: install python3-venv (Debian/Ubuntu: \
+             `sudo apt install python3-venv`) and retry — {stderr}",
+            venv.display()
+        ));
+    }
+    Ok(venv_python())
+}
+
 
 // ---- one-click setup -------------------------------------------------------
 // The engine wheel is embedded in the binary by build.rs, so both the installed
@@ -569,7 +636,7 @@ fn download_file(url: &str, destination: &Path) -> Result<(), String> {
 #[tauri::command]
 fn check_prereqs(app: tauri::AppHandle) -> Value {
     let python = probe_python();
-    let engine = engine_from_user_scripts().is_some() || engine_on_path();
+    let engine = venv_engine_bin().is_file() || engine_from_user_scripts().is_some() || engine_on_path();
     let ready = python.is_some() && engine;
     // The wheel is embedded in the binary, so every build can install the
     // engine; report an on-disk copy when one is also staged.
@@ -581,6 +648,7 @@ fn check_prereqs(app: tauri::AppHandle) -> Value {
         "python": python.as_ref().map(|(_, version)| version.clone()),
         "python_hint": python.as_ref().map(|(command, _)| command.join(" ")),
         "engine": engine,
+        "venv": if venv_exists() { Some(engine_venv().display().to_string()) } else { None },
         "wheel": true,
         "wheel_path": wheel_path,
         "ready": ready,
@@ -624,22 +692,41 @@ fn install_prereqs(app: tauri::AppHandle) -> Result<Value, String> {
         None => stage_embedded_wheel()?,
     };
 
-    let mut command = Command::new(&python[0]);
-    for arg in &python[1..] {
-        command.arg(arg);
+    if cfg!(windows) {
+        let mut command = Command::new(&python[0]);
+        for arg in &python[1..] {
+            command.arg(arg);
+        }
+        let output = hide_console(&mut command)
+            .args(["-m", "pip", "install", "--user", "--upgrade"])
+            .arg(&wheel)
+            .output()
+            .map_err(|error| format!("could not run pip: {error}"))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let tail: Vec<&str> = stderr.lines().rev().take(4).collect();
+            let tail: Vec<&str> = tail.into_iter().rev().collect();
+            return Err(format!("pip failed: {}", tail.join(" | ")));
+        }
+        steps.push("local engine installed".to_string());
+    } else {
+        // Non-Windows: install into a private venv. The system Python on Debian
+        // 12 / Ubuntu 23.04+ is externally managed and rejects `--user`.
+        let interpreter = ensure_engine_venv(&python)?;
+        steps.push(format!("engine venv at {}", interpreter.display()));
+        let output = hide_console(Command::new(&interpreter))
+            .args(["-m", "pip", "install", "--upgrade"])
+            .arg(&wheel)
+            .output()
+            .map_err(|error| format!("could not run venv pip: {error}"))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let tail: Vec<&str> = stderr.lines().rev().take(4).collect();
+            let tail: Vec<&str> = tail.into_iter().rev().collect();
+            return Err(format!("venv pip failed: {}", tail.join(" | ")));
+        }
+        steps.push("local engine installed (venv)".to_string());
     }
-    let output = hide_console(&mut command)
-        .args(["-m", "pip", "install", "--user", "--upgrade"])
-        .arg(&wheel)
-        .output()
-        .map_err(|error| format!("could not run pip: {error}"))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let tail: Vec<&str> = stderr.lines().rev().take(4).collect();
-        let tail: Vec<&str> = tail.into_iter().rev().collect();
-        return Err(format!("pip failed: {}", tail.join(" | ")));
-    }
-    steps.push("local engine installed".to_string());
 
     Ok(json!({ "ok": true, "python": version, "steps": steps }))
 }
@@ -653,6 +740,9 @@ fn spawn_backend(keys: &HashMap<String, String>) -> Result<(Child, String), Stri
         let mut command = Command::new(python);
         command.arg("-m").arg("shellslatee_engine").current_dir(repo);
         command
+    } else if venv_engine_bin().is_file() {
+        // The venv install path (Linux tarball / PEP 668 distros).
+        Command::new(venv_engine_bin())
     } else if let Some(bin) = engine_from_user_scripts() {
         Command::new(bin)
     } else {
