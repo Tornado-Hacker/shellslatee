@@ -542,6 +542,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._api_job_control(parsed.path, pause=True)
             if parsed.path.startswith("/api/jobs/") and parsed.path.endswith("/resume"):
                 return self._api_job_control(parsed.path, pause=False)
+            if parsed.path == "/api/workspace" or parsed.path.startswith("/api/hunter/"):
+                return self._hunter_post(parsed.path)
             self._error(HTTPStatus.NOT_FOUND, "not found")
         except BrokenPipeError:
             return
@@ -696,7 +698,211 @@ class Handler(BaseHTTPRequestHandler):
             if job is None:
                 return self._error(HTTPStatus.NOT_FOUND, "job not found")
             return self._json(HTTPStatus.OK, job.snapshot())
+        if path.startswith("/api/hunter/") or path == "/api/workspace":
+            return self._hunter_get(path, query)
         self._error(HTTPStatus.NOT_FOUND, "not found")
+
+    # ---- hunter API -----------------------------------------------------
+    #
+    # A Study vault answers every one of these with mode "study" and empty
+    # collections rather than an error, so the desktop app can call them
+    # unconditionally and render the Hunter card as disabled.
+
+    def _hunter_vault(self, query: dict[str, str]):
+        out_root = _resolve_dir(query.get("out"))
+        if out_root is None or not out_root.is_dir():
+            return None
+        return out_root
+
+    def _hunter_get(self, path: str, query: dict[str, str]) -> None:
+        from .hunter import (
+            credentials,
+            hotplug,
+            ledger,
+            mcp_tools,
+            ratelimit,
+            resume,
+            scope as scope_mod,
+            skills,
+            workspace,
+        )
+
+        out_root = self._hunter_vault(query)
+        if out_root is None:
+            return self._error(HTTPStatus.BAD_REQUEST, "out folder is required")
+
+        if path == "/api/workspace":
+            config = workspace.load_workspace(out_root)
+            return self._json(
+                HTTPStatus.OK,
+                {
+                    "workspace": config,
+                    "exists": workspace.workspace_exists(out_root),
+                    "hunter": config["mode"] == workspace.MODE_HUNTER,
+                },
+            )
+
+        if path == "/api/hunter/status":
+            return self._json(HTTPStatus.OK, mcp_tools.tool_status({"out": str(out_root)}))
+
+        if path == "/api/hunter/resume":
+            return self._json(HTTPStatus.OK, {"markdown": resume.text(out_root), "brief": resume.brief(out_root)})
+
+        if path == "/api/hunter/scope":
+            return self._json(HTTPStatus.OK, scope_mod.explain(query.get("target", ""), out_root))
+
+        if path == "/api/hunter/ledger":
+            try:
+                limit = max(1, int(query.get("limit", "25")))
+            except ValueError:
+                limit = 25
+            rows = ledger.effective(ledger.read_entries(out_root))
+            phase = query.get("phase") or ""
+            status = query.get("status") or ""
+            if phase:
+                rows = [row for row in rows if row.get("phase") == phase]
+            if status:
+                rows = [row for row in rows if row.get("status") == status]
+            return self._json(
+                HTTPStatus.OK,
+                {
+                    "count": len(rows),
+                    "entries": rows[-limit:],
+                    "pending": ledger.pending(out_root),
+                    "rate": ratelimit.for_vault(out_root).snapshot(),
+                },
+            )
+
+        if path == "/api/hunter/credentials":
+            return self._json(
+                HTTPStatus.OK,
+                {"status": credentials.status(out_root), "credentials": credentials.list_credentials(out_root)},
+            )
+
+        if path == "/api/hunter/skills":
+            name = query.get("name") or ""
+            if name:
+                try:
+                    return self._json(HTTPStatus.OK, skills.load_skill(out_root, name))
+                except skills.SkillError as exc:
+                    return self._error(HTTPStatus.NOT_FOUND, str(exc))
+            return self._json(HTTPStatus.OK, {"skills": skills.list_skills(out_root)})
+
+        if path == "/api/hunter/plugins":
+            return self._json(HTTPStatus.OK, {"plugins": hotplug.list_plugins(out_root)})
+
+        self._error(HTTPStatus.NOT_FOUND, "not found")
+
+    def _hunter_post(self, path: str) -> None:
+        from .hunter import credentials, gate, hotplug, ledger, mcp_tools, ratelimit, skills, workspace
+
+        payload = self._read_body()
+        out_root = _resolve_dir(payload.get("out"))
+        if out_root is None or not out_root.is_dir():
+            return self._error(HTTPStatus.BAD_REQUEST, "out folder is required")
+
+        if path == "/api/workspace":
+            saved = workspace.save_workspace(out_root, payload.get("workspace") or payload)
+            # A rate-limit change must take effect immediately, not on restart.
+            ratelimit.reset(out_root)
+            return self._json(HTTPStatus.OK, {"workspace": saved, "hunter": saved["mode"] == workspace.MODE_HUNTER})
+
+        if path == "/api/hunter/note":
+            message = str(payload.get("message") or "")
+            if not message:
+                return self._error(HTTPStatus.BAD_REQUEST, "message is required")
+            extra = {}
+            if payload.get("approve_action"):
+                extra["approve_action"] = str(payload["approve_action"])
+            return self._json(
+                HTTPStatus.OK,
+                gate.note(out_root, str(payload.get("intent") or "note"), message, **extra),
+            )
+
+        if path == "/api/hunter/unblock":
+            action_id = str(payload.get("action_id") or "")
+            if not action_id:
+                return self._error(HTTPStatus.BAD_REQUEST, "action_id is required")
+            return self._json(
+                HTTPStatus.OK, ledger.mark_unblocked(out_root, action_id, str(payload.get("note") or ""))
+            )
+
+        if path == "/api/hunter/credentials":
+            op = str(payload.get("op") or "register")
+            label = str(payload.get("label") or "")
+            if not label:
+                return self._error(HTTPStatus.BAD_REQUEST, "label is required")
+            try:
+                if op == "remove":
+                    return self._json(HTTPStatus.OK, {"removed": credentials.remove(out_root, label)})
+                meta = credentials.register(
+                    out_root,
+                    label,
+                    kind=str(payload.get("kind") or "bearer"),
+                    secret=payload.get("secret") if isinstance(payload.get("secret"), str) else None,
+                    username=payload.get("username") if isinstance(payload.get("username"), str) else None,
+                    expires_at=payload.get("expires_at") if isinstance(payload.get("expires_at"), str) else None,
+                    note=payload.get("note") if isinstance(payload.get("note"), str) else None,
+                )
+                return self._json(HTTPStatus.OK, meta)
+            except credentials.CredentialError as exc:
+                return self._error(HTTPStatus.BAD_REQUEST, str(exc))
+
+        if path == "/api/hunter/skills":
+            return self._json(HTTPStatus.OK, {"created": str(skills.write_example_skill(out_root))})
+
+        if path == "/api/hunter/plugins":
+            return self._json(HTTPStatus.OK, {"created": str(hotplug.scaffold(out_root, str(payload.get("name") or "example")))})
+
+        if path == "/api/hunter/plugins/call":
+            tool = str(payload.get("call") or "")
+            if not tool:
+                return self._error(HTTPStatus.BAD_REQUEST, "call is required")
+            try:
+                result = hotplug.call(
+                    out_root,
+                    tool,
+                    target=payload.get("target") if isinstance(payload.get("target"), str) else None,
+                    params=payload.get("params") if isinstance(payload.get("params"), dict) else {},
+                )
+            except KeyError as exc:
+                return self._error(HTTPStatus.NOT_FOUND, str(exc))
+            except gate.GateError as exc:
+                return self._error(HTTPStatus.FORBIDDEN, str(exc))
+            return self._json(HTTPStatus.OK, result)
+
+        if path == "/api/hunter/probe":
+            url = str(payload.get("url") or "")
+            if not url:
+                return self._error(HTTPStatus.BAD_REQUEST, "url is required")
+            try:
+                return self._json(HTTPStatus.OK, mcp_tools.tool_http_probe({**payload, "out": str(out_root)}))
+            except gate.GateError as exc:
+                return self._error(HTTPStatus.FORBIDDEN, str(exc))
+            except mcp_tools.HunterToolError as exc:
+                return self._error(HTTPStatus.BAD_REQUEST, str(exc))
+
+        self._error(HTTPStatus.NOT_FOUND, "not found")
+
+    def do_DELETE(self) -> None:  # noqa: N802
+        parsed = urlparse(self.path)
+        try:
+            if parsed.path == "/api/hunter/credentials":
+                query = self._query()
+                out_root = self._hunter_vault(query)
+                if out_root is None:
+                    return self._error(HTTPStatus.BAD_REQUEST, "out folder is required")
+                from .hunter import credentials
+
+                label = query.get("label") or ""
+                if not label:
+                    return self._error(HTTPStatus.BAD_REQUEST, "label is required")
+                return self._json(HTTPStatus.OK, {"removed": credentials.remove(out_root, label)})
+            self._error(HTTPStatus.NOT_FOUND, "not found")
+        except BrokenPipeError:
+            return
+        except Exception as exc:  # noqa: BLE001
+            self._error(HTTPStatus.INTERNAL_SERVER_ERROR, f"{type(exc).__name__}: {exc}")
 
     def _read_body(self) -> dict:
         length = int(self.headers.get("Content-Length", "0") or 0)

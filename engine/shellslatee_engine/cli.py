@@ -294,7 +294,32 @@ def _build_parser() -> argparse.ArgumentParser:
     provision_parser.add_argument("--dir", type=Path, default=None, help="target directory (default: per-user app data)")
     provision_parser.add_argument("--model", default="tiny.en", help="ggml model size (default: tiny.en)")
     provision_parser.add_argument("--force", action="store_true", help="redownload and rewrite everything")
-    sub.add_parser("mcp", help="start the MCP server on stdio (for MCP clients)")
+    mcp_parser = sub.add_parser("mcp", help="start the MCP server (stdio by default)")
+    mcp_parser.add_argument(
+        "--out", type=Path, default=None,
+        help="vault folder; enables Hunter tools when its workspace.json says hunter",
+    )
+    mcp_parser.add_argument("--http", action="store_true", help="serve streamable HTTP instead of stdio")
+    mcp_parser.add_argument("--host", default="127.0.0.1", help="HTTP bind address (default: loopback)")
+    mcp_parser.add_argument("--port", type=int, default=8678, help="HTTP port (default: 8678)")
+    mcp_parser.add_argument(
+        "--allow-remote", action="store_true",
+        help="permit a non-loopback --host (Origin checks still apply)",
+    )
+
+    hunt_parser = sub.add_parser("hunt", help="inspect the Hunter Mode workspace (study vaults are inert)")
+    hunt_parser.add_argument(
+        "action",
+        nargs="?",
+        default="status",
+        choices=["status", "resume", "scope", "ledger", "note", "skills", "plugins", "credentials"],
+    )
+    hunt_parser.add_argument("--out", type=Path, default=Path("."), help="vault folder (default: cwd)")
+    hunt_parser.add_argument("--target", default="", help="target for `scope`")
+    hunt_parser.add_argument("--message", default="", help="text for `note`")
+    hunt_parser.add_argument("--intent", default="note", help="note intent, e.g. note or approve")
+    hunt_parser.add_argument("--approve-action", default="", help="action name to approve")
+    hunt_parser.add_argument("--limit", type=int, default=20, help="entries for `ledger`")
 
     serve_parser = sub.add_parser("serve", help="run the local reader API and web UI")
     serve_parser.add_argument("--host", default="127.0.0.1", help="bind address (default: loopback only)")
@@ -1247,8 +1272,96 @@ def cmd_run(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_mcp(_: argparse.Namespace) -> int:
-    return mcp.serve()
+def cmd_mcp(args: argparse.Namespace) -> int:
+    vault = getattr(args, "out", None)
+    if getattr(args, "http", False):
+        return mcp.serve_http(
+            host=getattr(args, "host", "127.0.0.1"),
+            port=getattr(args, "port", 8678),
+            vault=vault,
+            allow_remote=getattr(args, "allow_remote", False),
+        )
+    return mcp.serve(vault=vault)
+
+
+def cmd_hunt(args: argparse.Namespace) -> int:
+    from .hunter import credentials, gate, hotplug, ledger, resume, scope, skills, workspace
+
+    vault = Path(args.out).expanduser().resolve()
+    if not vault.is_dir():
+        _emit(f"error: vault folder not found: {args.out}")
+        return 2
+
+    config = workspace.load_workspace(vault)
+    hunter = config["mode"] == workspace.MODE_HUNTER
+
+    if args.action == "status":
+        from .hunter import ratelimit
+
+        payload = {
+            "vault": str(vault),
+            "mode": config["mode"],
+            "hunter": hunter,
+            "scope": config["scope"],
+            "rate_limit": config["rate_limit"],
+            "ledger_entries": len(ledger.effective(ledger.read_entries(vault))),
+            "pending": len(ledger.pending(vault)),
+            "skills": len(skills.list_skills(vault)) if hunter else 0,
+            "plugins": len(hotplug.list_plugins(vault)) if hunter else 0,
+            "credentials": credentials.status(vault) if hunter else {"mode": "study"},
+            "limiter": ratelimit.for_vault(vault).snapshot(),
+        }
+        _emit(json.dumps(payload, indent=2))
+        return 0
+
+    if args.action == "resume":
+        _emit(resume.text(vault))
+        return 0
+
+    if args.action == "scope":
+        if not args.target:
+            _emit("error: --target is required for `hunt scope`")
+            return 2
+        _emit(json.dumps(scope.explain(args.target, vault), indent=2))
+        return 0
+
+    if not hunter:
+        _emit("error: this vault is in study mode; set .shellslatee/workspace.json to {\"mode\": \"hunter\"}")
+        return 1
+
+    if args.action == "ledger":
+        rows = ledger.effective(ledger.read_entries(vault))[-max(1, args.limit):]
+        _emit(json.dumps({"count": len(rows), "entries": rows}, indent=2))
+        return 0
+
+    if args.action == "note":
+        if not args.message:
+            _emit("error: --message is required for `hunt note`")
+            return 2
+        extra = {"approve_action": args.approve_action} if args.approve_action else {}
+        entry = gate.note(vault, args.intent, args.message, **extra)
+        _emit(json.dumps(entry, indent=2))
+        return 0
+
+    if args.action == "skills":
+        _emit(json.dumps({"skills": skills.list_skills(vault)}, indent=2))
+        return 0
+
+    if args.action == "plugins":
+        _emit(json.dumps({"plugins": hotplug.list_plugins(vault)}, indent=2))
+        return 0
+
+    if args.action == "credentials":
+        _emit(
+            json.dumps(
+                {"status": credentials.status(vault), "credentials": credentials.list_credentials(vault)},
+                indent=2,
+            )
+        )
+        return 0
+
+    _emit(f"error: unknown action {args.action}")
+    return 2
 
 
 def cmd_provision(args: argparse.Namespace) -> int:
@@ -1301,6 +1414,7 @@ def main(argv: list[str] | None = None) -> int:
         "capture": cmd_capture,
         "graph": cmd_graph,
         "mcp": cmd_mcp,
+        "hunt": cmd_hunt,
         "doctor": cmd_doctor,
         "provision": cmd_provision,
         "serve": cmd_serve,
