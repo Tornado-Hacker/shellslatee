@@ -16,7 +16,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { useEffect, useState } from "react";
-import { bridge } from "@/lib/bridge";
+import { bridge, isTauri } from "@/lib/bridge";
 import { celebrate } from "@/lib/celebrate";
 import { slideStep } from "@/lib/motion";
 import { useStore } from "@/lib/store";
@@ -152,7 +152,9 @@ export function Onboarding() {
       if (!vaultPath) {
         notify(
           "No notes folder",
-          "Windows blocked the folder we tried to create. Allow Shellslatee in antivirus folder protection, then try again.",
+          isTauri
+            ? "Windows blocked the folder we tried to create. Allow Shellslatee in antivirus folder protection, then try again."
+            : "Enter a vault folder path above — the browser preview has no OS folder picker, so type one you can write to, like ~/engagements/acme.",
           "error",
         );
         return;
