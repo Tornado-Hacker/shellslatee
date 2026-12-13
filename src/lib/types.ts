@@ -338,6 +338,43 @@ export type PluginMeta = {
   loaded: boolean;
 };
 
+export type TempmailHandle = {
+  provider: string;
+  address: string;
+  created?: string;
+  action_id?: string | null;
+};
+
+export type TempmailStatus = {
+  providers: string[];
+  current: string | null;
+  provider: string | null;
+  state_file: string;
+};
+
+export type TempmailWaitResult = {
+  found: boolean;
+  code: string | null;
+  link?: string | null;
+  from?: string;
+  subject?: string;
+  address?: string;
+  provider?: string;
+  action_id?: string | null;
+  elapsed_s: number;
+  polls: number;
+};
+
+export type CaptchaResult = {
+  text: string;
+  provider: string;
+  transport: string;
+  api_name?: string;
+  elapsed_ms: number;
+  raw?: string | number | null;
+  action_id?: string | null;
+};
+
 export type BackendStatus = {  ready: boolean;
   base: string | null;
   error: string | null;

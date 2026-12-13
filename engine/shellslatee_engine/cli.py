@@ -312,7 +312,18 @@ def _build_parser() -> argparse.ArgumentParser:
         "action",
         nargs="?",
         default="status",
-        choices=["status", "resume", "scope", "ledger", "note", "skills", "plugins", "credentials"],
+        choices=[
+            "status",
+            "resume",
+            "scope",
+            "ledger",
+            "note",
+            "skills",
+            "plugins",
+            "credentials",
+            "captcha",
+            "tempmail",
+        ],
     )
     hunt_parser.add_argument("--out", type=Path, default=Path("."), help="vault folder (default: cwd)")
     hunt_parser.add_argument("--target", default="", help="target for `scope`")
@@ -320,6 +331,11 @@ def _build_parser() -> argparse.ArgumentParser:
     hunt_parser.add_argument("--intent", default="note", help="note intent, e.g. note or approve")
     hunt_parser.add_argument("--approve-action", default="", help="action name to approve")
     hunt_parser.add_argument("--limit", type=int, default=20, help="entries for `ledger`")
+    hunt_parser.add_argument("--image", default="", help="CAPTCHA image path for `captcha`")
+    hunt_parser.add_argument("--provider", default="", help="CAPTCHA provider for `captcha` (default: chain)")
+    hunt_parser.add_argument("--op", default="status", help="tempmail op: create, status, wait")
+    hunt_parser.add_argument("--timeout", type=float, default=180, help="tempmail wait timeout (seconds)")
+    hunt_parser.add_argument("--subject", default="", help="tempmail wait subject filter")
 
     serve_parser = sub.add_parser("serve", help="run the local reader API and web UI")
     serve_parser.add_argument("--host", default="127.0.0.1", help="bind address (default: loopback only)")
@@ -1358,6 +1374,45 @@ def cmd_hunt(args: argparse.Namespace) -> int:
                 indent=2,
             )
         )
+        return 0
+
+    if args.action == "captcha":
+        from .hunter import captcha
+
+        if not args.image:
+            _emit("error: --image is required for `hunt captcha`")
+            return 2
+        try:
+            image = captcha.load_image(args.image)
+            result = captcha.solve_vault(
+                vault,
+                image,
+                provider=args.provider or None,
+            )
+        except captcha.CaptchaError as exc:
+            _emit(f"error: {exc}")
+            return 1
+        _emit(json.dumps(result, indent=2))
+        return 0
+
+    if args.action == "tempmail":
+        from .hunter import tempmail
+
+        try:
+            if args.op == "create":
+                result = tempmail.open_inbox(vault)
+            elif args.op == "wait":
+                result = tempmail.await_code(
+                    vault,
+                    timeout=args.timeout,
+                    subject_contains=args.subject or None,
+                )
+            else:
+                result = tempmail.status(vault)
+        except tempmail.MailError as exc:
+            _emit(f"error: {exc}")
+            return 1
+        _emit(json.dumps(result, indent=2))
         return 0
 
     _emit(f"error: unknown action {args.action}")

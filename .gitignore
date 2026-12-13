@@ -25,3 +25,4 @@ engine/dist/
 .shellslatee/credentials.json
 .shellslatee/hunt_log.jsonl
 .shellslatee/summary_state.json
+.shellslatee/tempmail.json

@@ -882,6 +882,47 @@ class Handler(BaseHTTPRequestHandler):
             except mcp_tools.HunterToolError as exc:
                 return self._error(HTTPStatus.BAD_REQUEST, str(exc))
 
+        if path == "/api/hunter/captcha":
+            from .hunter import captcha
+
+            image = payload.get("image")
+            if not isinstance(image, str) or not image.strip():
+                return self._error(HTTPStatus.BAD_REQUEST, "image (base64) is required")
+            try:
+                decoded = captcha.from_b64(image)
+            except captcha.CaptchaError as exc:
+                return self._error(HTTPStatus.BAD_REQUEST, str(exc))
+            try:
+                return self._json(
+                    HTTPStatus.OK,
+                    captcha.solve_vault(
+                        out_root,
+                        decoded,
+                        provider=payload.get("provider") if isinstance(payload.get("provider"), str) else None,
+                    ),
+                )
+            except captcha.CaptchaError as exc:
+                return self._error(HTTPStatus.BAD_GATEWAY, str(exc))
+
+        if path == "/api/hunter/tempmail":
+            from .hunter import tempmail
+
+            op = str(payload.get("op") or "status")
+            try:
+                if op == "create":
+                    result = tempmail.open_inbox(out_root)
+                elif op == "wait":
+                    result = tempmail.await_code(
+                        out_root,
+                        timeout=float(payload.get("timeout") or 180),
+                        subject_contains=str(payload.get("subject") or "") or None,
+                    )
+                else:
+                    result = tempmail.status(out_root)
+            except tempmail.MailError as exc:
+                return self._error(HTTPStatus.BAD_GATEWAY, str(exc))
+            return self._json(HTTPStatus.OK, result)
+
         self._error(HTTPStatus.NOT_FOUND, "not found")
 
     def do_DELETE(self) -> None:  # noqa: N802

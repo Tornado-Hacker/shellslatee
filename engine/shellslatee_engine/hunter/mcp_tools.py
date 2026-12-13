@@ -19,7 +19,6 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import credentials, gate, hotplug, ledger, ratelimit, resume, skills, workspace
-
 VAULT_PROPERTY = {"type": "string", "description": "Vault (output) folder."}
 
 HUNTER_TOOLS: list[dict[str, Any]] = [
@@ -146,6 +145,43 @@ HUNTER_TOOLS: list[dict[str, Any]] = [
                 "username": {"type": "string"},
                 "expires_at": {"type": "string"},
                 "note": {"type": "string"},
+            },
+            "required": ["out"],
+        },
+    },
+    {
+        "name": "hunt_captcha",
+        "description": (
+            "Solve a CAPTCHA image. Pass the image as base64 (data: URI tolerated). The OCR "
+            "space toandev/OCR-for-Captcha is tried first, then tesseract locally. The attempt "
+            "is ledgered like any other action. This only reads the picture; it never submits "
+            "a form."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "out": VAULT_PROPERTY,
+                "image": {"type": "string", "description": "base64 of the PNG/JPEG, data: URI tolerated"},
+                "provider": {"type": "string", "enum": ["hf:toandev/OCR-for-Captcha", "local"]},
+            },
+            "required": ["out", "image"],
+        },
+    },
+    {
+        "name": "hunt_tempmail",
+        "description": (
+            "Create or read a throwaway inbox for a verification email, then wait for the "
+            "code. op=create makes an address, op=status shows the current inbox, op=wait "
+            "polls it for a verification code (subject filter optional). The address survives "
+            "a restart. The code is returned to you, never stored."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "out": VAULT_PROPERTY,
+                "op": {"type": "string", "enum": ["create", "status", "wait"], "default": "status"},
+                "timeout": {"type": "number", "default": 180},
+                "subject": {"type": "string"},
             },
             "required": ["out"],
         },
@@ -397,6 +433,37 @@ def tool_credentials(args: dict) -> Any:
     raise HunterToolError(f"unknown op: {op}")
 
 
+def tool_captcha(args: dict) -> Any:
+    vault = _hunter(args)
+    image = args.get("image")
+    if not isinstance(image, str) or not image.strip():
+        raise HunterToolError("'image' (base64) is required")
+    from . import captcha
+
+    provider = args.get("provider")
+    return captcha.solve_vault(
+        vault,
+        captcha.from_b64(image),
+        provider=provider if isinstance(provider, str) and provider.strip() else None,
+    )
+
+
+def tool_tempmail(args: dict) -> Any:
+    vault = _hunter(args)
+    op = str(args.get("op") or "status")
+    from . import tempmail
+
+    if op == "create":
+        return tempmail.open_inbox(vault)
+    if op == "wait":
+        return tempmail.await_code(
+            vault,
+            timeout=float(args.get("timeout") or 180),
+            subject_contains=str(args.get("subject") or "") or None,
+        )
+    return tempmail.status(vault)
+
+
 HUNTER_HANDLERS: dict[str, Callable[[dict], Any]] = {
     "hunt_status": tool_status,
     "hunt_resume": tool_resume,
@@ -408,6 +475,8 @@ HUNTER_HANDLERS: dict[str, Callable[[dict], Any]] = {
     "hunt_skills": tool_skills,
     "hunt_plugins": tool_plugins,
     "hunt_credentials": tool_credentials,
+    "hunt_captcha": tool_captcha,
+    "hunt_tempmail": tool_tempmail,
 }
 
 

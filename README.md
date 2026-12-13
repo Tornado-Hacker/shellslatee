@@ -322,6 +322,38 @@ Credential **metadata** (label, kind, username, expiry) lives in
 share. That is not a convenience — a credential file in a shared vault is an
 incident.
 
+### Manual steps that stay manual — now with helpers
+
+Two steps used to mean "open a browser, squint, copy six characters." They still
+happen by hand, but the ledger now records them as completed instead of blocking
+the whole engagement:
+
+```bash
+# CAPTCHA -> OCR. toandev/OCR-for-Captcha (public Hugging Face space) is tried
+# first, then tesseract locally. The attempt is ledgered like anything else.
+shellslatee hunt captcha --out ~/engagements/acme --image captcha.png
+
+# Verification email -> throwaway inbox. Creates an address (guerrillamail first,
+# then mail.tm, then 1secmail), persists it across restarts, and polls for a code.
+shellslatee hunt tempmail --out ~/engagements/acme --op create
+shellslatee hunt tempmail --out ~/engagements/acme --op wait --subject "verification"
+```
+
+The CAPTCHA solver only reads the picture — it never submits a form. The
+throwaway inbox only creates fresh addresses — it never reads an existing
+mailbox. Both route through the gate, so they land in the hunt ledger. The
+handles file `<vault>/.shellslatee/tempmail.json` is gitignored; it holds a
+throwaway inbox password, which is engagement material in exactly the way
+`credentials.json` is.
+
+CAPTCHA providers: `hf:toandev/OCR-for-Captcha` (default), any other public
+space via `SHELLSLATEE_CAPTCHA_SPACE` / `SHELLSLATEE_CAPTCHA_EXTRA_SPACES`, and
+`local` (needs `tesseract-ocr` installed).
+
+The MCP tools `hunt_captcha` and `hunt_tempmail` expose the same two operations,
+so an agent can complete the puzzle itself and log in with the code. The code
+itself is returned to the caller and never written to disk.
+
 ### MCP
 
 The MCP server adds Hunter tools **only when started against a hunter vault**.
@@ -329,7 +361,7 @@ A study vault sees the original tool list, byte for byte.
 
 Hunter tools: `hunt_status`, `hunt_resume`, `hunt_scope_check`, `hunt_http_probe`,
 `hunt_ledger`, `hunt_note`, `hunt_mark_unblocked`, `hunt_skills`, `hunt_plugins`,
-`hunt_credentials`.
+`hunt_credentials`, `hunt_captcha`, `hunt_tempmail`.
 
 **stdio** — Claude Desktop (`claude_desktop_config.json`):
 

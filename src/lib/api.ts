@@ -8,6 +8,7 @@ import type {
   CardsQueue,
   AsrApply,
   AsrStatus,
+  CaptchaResult,
   CourseAnswer,
   CredentialMeta,
   DoctorReport,
@@ -27,6 +28,9 @@ import type {
   SearchRow,
   Settings,
   SkillMeta,
+  TempmailHandle,
+  TempmailStatus,
+  TempmailWaitResult,
   Vault,
 } from "./types";
 
@@ -250,4 +254,14 @@ export const api = {
     request<SkillMeta & { content: string }>(`/api/hunter/skills${qs({ out, name })}`),
   hunterPlugins: (out: string) =>
     request<{ plugins: PluginMeta[] }>(`/api/hunter/plugins${qs({ out })}`),
+  hunterCaptcha: (out: string, imageB64: string, provider?: string) =>
+    request<CaptchaResult>("/api/hunter/captcha", {
+      method: "POST",
+      body: JSON.stringify({ out, image: imageB64, provider }),
+    }),
+  tempmail: (out: string, op: "create" | "status" | "wait", timeout = 180, subject = "") =>
+    request<TempmailHandle | TempmailStatus | TempmailWaitResult>("/api/hunter/tempmail", {
+      method: "POST",
+      body: JSON.stringify({ out, op, timeout, subject }),
+    }),
 };

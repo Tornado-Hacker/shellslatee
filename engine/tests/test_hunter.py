@@ -10,10 +10,12 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
 from shellslatee_engine.hunter import (
+    captcha,
     credentials,
     frontmatter,
     gate,
@@ -23,6 +25,7 @@ from shellslatee_engine.hunter import (
     resume,
     scope,
     skills,
+    tempmail,
     workspace,
 )
 
@@ -587,6 +590,74 @@ class HotplugTest(VaultCase):
         self.hunt()
         with self.assertRaises(KeyError):
             hotplug.call(self.vault, "nope")
+
+
+class CaptchaTest(unittest.TestCase):
+    def test_extraction_is_alphanumeric_only(self) -> None:
+        # A real answer is digit-bearing or a single alphanumeric token; prose
+        # from a model thinking out loud must not be treated as an answer.
+        self.assertEqual(captcha._normalize("The text is: A3F9."), "A3F9")
+        self.assertEqual(captcha._normalize("I think the code is 4K2Q."), "4K2Q")
+        self.assertEqual(captcha._normalize("Answer: 5821!"), "5821")
+
+    def test_extraction_rejects_empty_and_prose(self) -> None:
+        self.assertIsNone(captcha._normalize(""))
+        self.assertIsNone(captcha._normalize("could not read"))
+        self.assertIsNone(captcha._normalize(None))
+
+    def test_solve_chain_keeps_every_failure(self) -> None:
+        with self.assertRaises(captcha.CaptchaError) as ctx:
+            captcha.solve(b"not really an image", providers=["local"], timeout=1)
+        self.assertIn("no CAPTCHA provider produced an answer", str(ctx.exception))
+        self.assertTrue(ctx.exception.detail["attempts"])
+
+    def test_unknown_provider_kind_recorded_not_raised(self) -> None:
+        with self.assertRaises(captcha.CaptchaError):
+            captcha.solve(b"x", providers=["mystery-box"])
+
+    def test_default_chain_starts_with_the_hf_space(self) -> None:
+        chain = captcha.default_providers()
+        self.assertTrue(chain[0].startswith("hf:"))
+        self.assertIn("local", chain)
+
+
+class TempmailTest(VaultCase):
+    def test_extract_code_prefers_longer_digit_groups(self) -> None:
+        self.assertEqual(tempmail.extract_code("Your code is 483920. Expires soon."), "483920")
+        self.assertEqual(tempmail.extract_code("PIN: 7291"), "7291")
+        self.assertEqual(tempmail.extract_code("token X9K2Q7"), "X9K2Q7")
+
+    def test_extract_code_rejects_year_shaped_noise(self) -> None:
+        self.assertIsNone(tempmail.extract_code("Copyright 2024 Acme Corp"))
+        self.assertIsNone(tempmail.extract_code(""))
+
+    def test_extract_link(self) -> None:
+        self.assertEqual(
+            tempmail.extract_link("click https://acme.example/verify?t=abc123. thanks"),
+            "https://acme.example/verify?t=abc123",
+        )
+        self.assertIsNone(tempmail.extract_link("no link here"))
+
+    def test_handle_state_survives_round_trip(self) -> None:
+        handle = {"provider": "guerrillamail", "address": "x@guerrillamailblock.com", "token": "t"}
+        tempmail._store(self.vault, handle)
+        self.assertEqual(tempmail.current(self.vault)["address"], "x@guerrillamailblock.com")
+        self.assertTrue(tempmail.state_path(self.vault).is_file())
+
+    def test_unknown_provider_in_handle_fails_cleanly(self) -> None:
+        with self.assertRaises(tempmail.MailError):
+            tempmail.list_messages({"provider": "nope", "address": "x@y.z"})
+
+    def test_wait_times_out_cleanly_without_a_code(self) -> None:
+        # Drives the poll loop. If the network is up this hits the real
+        # guerrillamail provider and gets no code; if it is down the provider
+        # error is swallowed and the loop still times out clean. Either way the
+        # contract is: no exception, found=False.
+        handle = {"provider": "guerrillamail", "address": "x@guerrillamailblock.com", "token": "t"}
+        started = time.monotonic()
+        result = tempmail.wait_for_code(handle, timeout=1, interval=0.05)
+        self.assertFalse(result["found"])
+        self.assertLess(time.monotonic() - started, 10)
 
 
 class ResumeTest(VaultCase):
