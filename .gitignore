@@ -15,3 +15,13 @@ __pycache__/
 engine/build/
 engine/dist/
 .pytest_cache/
+
+# Hunter Mode vault state.
+# credentials.json holds credential *metadata* only (secrets go to the OS
+# keychain or an env var), but it is still engagement material and must never
+# reach a commit or a shared vault. The hunt log records every target touched,
+# which is client-confidential in the same way. Neither file is ever written by
+# the study path, so ignoring them costs a study-only user nothing.
+.shellslatee/credentials.json
+.shellslatee/hunt_log.jsonl
+.shellslatee/summary_state.json

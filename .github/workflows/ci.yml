@@ -47,8 +47,12 @@ jobs:
       - run: python -m compileall -q scripts/dev engine/shellslatee_engine
 
   engine:
-    name: engine (unit tests)
-    runs-on: ubuntu-latest
+    name: engine (unit tests, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
     defaults:
       run:
         working-directory: engine
@@ -75,3 +79,57 @@ jobs:
           python -m pip install --force-reinstall --no-deps dist/*.whl
           shellslatee --version
           shellslatee provision --help >/dev/null
+
+  hunter:
+    name: hunter (mode isolation + gate)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -e .
+      - name: hunter suite
+        run: python -m unittest tests.test_hunter -v
+      - name: a study vault exposes zero hunter MCP tools
+        run: |
+          mkdir -p /tmp/study-vault
+          printf '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n' \
+            | shellslatee mcp --out /tmp/study-vault \
+            | python -c "import json,sys; d=json.load(sys.stdin); names=[t['name'] for t in d['result']['tools']]; assert not [n for n in names if n.startswith('hunt_')], names; print('study tools:', len(names))"
+      - name: a hunter vault exposes them
+        run: |
+          mkdir -p /tmp/hunter-vault/.shellslatee
+          printf '{"mode":"hunter","scope":{"allowed_domains":["example.com"]}}' \
+            > /tmp/hunter-vault/.shellslatee/workspace.json
+          printf '{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n' \
+            | shellslatee mcp --out /tmp/hunter-vault \
+            | python -c "import json,sys; d=json.load(sys.stdin); names=[t['name'] for t in d['result']['tools']]; assert 'hunt_status' in names, names; print('hunter tools:', len(names))"
+      - name: out-of-scope probe fails closed
+        run: |
+          printf '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"hunt_http_probe","arguments":{"url":"https://evilexample.com"}}}\n' \
+            | shellslatee mcp --out /tmp/hunter-vault \
+            | python -c "import json,sys; d=json.load(sys.stdin); assert d['result'].get('isError'), d; print('refused as expected')"
+
+  linux-install:
+    name: linux install (venv path)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: build the wheel
+        working-directory: engine
+        run: |
+          python -m pip install --upgrade pip build
+          python -m build --wheel --outdir dist
+      - name: install into a private venv, the way the app does
+        run: |
+          python -m venv /tmp/engine-venv
+          /tmp/engine-venv/bin/python -m pip install --upgrade engine/dist/*.whl
+          /tmp/engine-venv/bin/shellslatee --version
+          /tmp/engine-venv/bin/shellslatee hunt --help >/dev/null

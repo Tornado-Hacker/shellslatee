@@ -182,6 +182,222 @@ rest is tracked as defect D5 in [`tracking.md`](tracking.md).
 
 ---
 
+## Install on Linux and WSL
+
+Support level is honest about the two cases:
+
+| Environment | Status |
+| --- | --- |
+| **Native Linux** (x86_64) | Fully supported — same pipeline as Windows |
+| **WSL2 (Ubuntu/Debian)** | Best effort — the engine, CLI, MCP server and web UI all work; the Tauri window needs a working WSLg display |
+
+### Native Linux
+
+The app is distributed as a tarball with the engine wheel embedded, exactly like
+the Windows build. You need Python 3.10+, a WebKit runtime, and nothing else:
+
+```bash
+# Debian / Ubuntu
+sudo apt install -y python3 python3-venv python3-pip \
+  libwebkit2gtk-4.1-0 libgtk-3-0
+
+# Fedora
+sudo dnf install -y python3 python3-pip webkit2gtk4.1 gtk3
+```
+
+Extract the tarball and run `./shellslatee`. On first launch **Settings → Local
+engine → Install** builds a private venv at `~/.config/shellslatee/venv` and
+installs the embedded wheel into it.
+
+> **Why a venv and not `pip install --user`?** Debian 12, Ubuntu 23.04+ and
+> current Fedora mark their Python as *externally managed* (PEP 668) and refuse
+> `--user` installs with `error: externally-managed-environment`. The private venv
+> sidesteps that cleanly and keeps your system Python untouched. If venv creation
+> fails, install the venv module (`sudo apt install python3-venv`) and retry.
+
+### WSL2
+
+The engine side is the part that matters and it runs unmodified:
+
+```bash
+# inside WSL, from the extracted folder
+python3 -m venv .venv
+. .venv/bin/activate
+pip install engine/            # or the wheel, if you built one
+shellslatee --version
+shellslatee serve --port 8765   # web UI + API on http://127.0.0.1:8765
+```
+
+Open the printed URL in your Windows browser — the API binds to loopback and
+works across the WSL boundary. For the desktop window itself you need WSLg
+(default on Windows 11): `echo $DISPLAY` should print a value, and
+`sudo apt install libwebkit2gtk-4.1-0` must succeed before `npm run tauri dev`.
+
+WSL quirks worth knowing:
+
+- Keep the vault **inside** the Linux filesystem (`~/notes`), not under `/mnt/c`.
+  Cross-filesystem IO is an order of magnitude slower and file watching misfires.
+- `cargo` builds on `/mnt/c` are also much slower; clone to `~/src` instead.
+- If the window opens blank, `WEBKIT_DISABLE_COMPOSITING_MODE=1 ./shellslatee`
+  is the usual fix for a software-rendered WSLg compositor.
+
+---
+
+## Hunter Mode
+
+Shellslatee has two vault modes. **Study** is the default and is exactly what it
+has always been. **Hunter** turns the same vault into a scoped engagement
+workspace: every network action is checked against a written scope, rate limited,
+and written to a durable ledger that survives a crash or a closed laptop.
+
+Hunter is **opt-in per vault**. A vault with no `workspace.json`, or one that says
+`{"mode": "study"}`, never touches any hunting code path — the modules are
+imported and immediately no-op.
+
+### Enable it
+
+```bash
+mkdir -p ~/engagements/acme/.shellslatee
+cat > ~/engagements/acme/.shellslatee/workspace.json <<'JSON'
+{
+  "mode": "hunter",
+  "scope": {
+    "allowed_domains": ["acme.example", "*.acme.example", "203.0.113.0/24"],
+    "out_of_scope": ["legacy.acme.example"],
+    "asset_types": ["web", "api"],
+    "banned_tests": ["dos", "social-engineering"]
+  },
+  "rate_limit": { "requests_per_minute": 30, "concurrency": 2, "delay_ms": 500 }
+}
+JSON
+```
+
+Or use **Settings → Hunter mode** in the app, which validates and writes the same
+file.
+
+Scope rules, enforced in `hunter/scope.py`:
+
+- `example.com` matches the apex **and** its subdomains.
+- `*.example.com` matches subdomains only — **not** the apex.
+- Matching is dot-boundary aware: `example.com` never matches `evilexample.com`.
+- `out_of_scope` always wins over `allowed_domains`.
+- IP literals match exactly. CIDR ranges are supported for `allowed_domains`.
+- An empty or unconfigured scope is a **pass**, not a failure — a fresh vault is
+  inert rather than unusable.
+
+### What is enforced, and where
+
+| Surface | Enforcement |
+| --- | --- |
+| Built-in tools (probe, plugin call) | Fail closed — they route through `hunter.gate.execute`, which checks scope, rate limit, credentials and the ledger before opening a socket |
+| Plugins (`~/.shellslatee/plugins/*.py` or the vault) | Convention-checked — a plugin that opens its own sockets bypasses the gate, so plugins are reviewed before they are trusted. The shipped example plugin uses the gate |
+| MCP tools | Same gate as the desktop app; there is no side door |
+| CLI | Read-only verbs (`status`, `resume`, `scope`, `ledger`) never touch the network |
+
+**Manual steps stay manual.** CAPTCHA solving and email-verification retrieval are
+deliberately not automated — the ledger records them as a blocked action with a
+`human_action_needed` field, and the operator completes them by hand.
+
+State-changing actions (`exploit`, `sqlmap_run`, `brute_force`, `password_spray`,
+`upload_shell`, `modify_target`, `create_account`, `send_email`, `delete_resource`)
+return `APPROVAL_REQUIRED`. The operator records an approval entry in the ledger
+before the action will run:
+
+```bash
+shellslatee hunt note --out ~/engagements/acme \
+  --intent approve --approve-action exploit \
+  --message "approved by engagement lead, ticket ACME-12"
+```
+
+### Credentials
+
+Credential **metadata** (label, kind, username, expiry) lives in
+`<vault>/.shellslatee/credentials.json`. The **secret** never touches disk:
+
+1. OS keychain via `secret-tool` (Linux) or `security` (macOS) when available.
+2. Otherwise the environment variable `SHELLSLATEE_CRED_<LABEL>` at use time.
+3. Otherwise the gate refuses with a credential error and records the blocker.
+
+`credentials.json` is in `.gitignore` and is excluded from every export and vault
+share. That is not a convenience — a credential file in a shared vault is an
+incident.
+
+### MCP
+
+The MCP server adds Hunter tools **only when started against a hunter vault**.
+A study vault sees the original tool list, byte for byte.
+
+Hunter tools: `hunt_status`, `hunt_resume`, `hunt_scope_check`, `hunt_http_probe`,
+`hunt_ledger`, `hunt_note`, `hunt_mark_unblocked`, `hunt_skills`, `hunt_plugins`,
+`hunt_credentials`.
+
+**stdio** — Claude Desktop (`claude_desktop_config.json`):
+
+```json
+{
+  "mcpServers": {
+    "shellslatee": {
+      "command": "shellslatee",
+      "args": ["mcp", "--out", "/home/you/engagements/acme"]
+    }
+  }
+}
+```
+
+`.mcp.json` for a project-scoped client (Claude Code, Cursor):
+
+```json
+{
+  "mcpServers": {
+    "shellslatee": {
+      "command": "shellslatee",
+      "args": ["mcp", "--out", "${workspaceFolder}/engagements/acme"]
+    }
+  }
+}
+```
+
+**Streamable HTTP** — when the client wants a URL instead of a process:
+
+```bash
+shellslatee mcp --http --port 8678 --out ~/engagements/acme
+```
+
+```json
+{
+  "mcpServers": {
+    "shellslatee": {
+      "type": "http",
+      "url": "http://127.0.0.1:8678/mcp"
+    }
+  }
+}
+```
+
+Two non-negotiables on the HTTP transport: it binds to loopback by default
+(`--allow-remote` is an explicit opt-in), and it rejects any request carrying a
+non-local `Origin` header. That is the DNS-rebinding defence — without it, any web
+page could drive a local MCP server with a `fetch`.
+
+### Skills and plugins
+
+```bash
+# Skills: Markdown with frontmatter, loaded on demand.
+~/.shellslatee/skills/<name>/SKILL.md        # global arsenal
+<vault>/.shellslatee/skills/<name>/SKILL.md  # engagement-specific, shadows global
+
+# Plugins: hot-reloadable Python, one callable per tool.
+~/.shellslatee/plugins/<name>.py
+<vault>/.shellslatee/plugins/<name>.py
+```
+
+A plugin exposes `TOOLS = {"plugin.<name>.<tool>": callable}`. The callable
+receives `(target, params)` and should route any network work through
+`hunter.gate.execute`. A broken plugin is isolated — it is reported with its
+error and never takes down the others.
+
+---
+
 ## Build from source
 
 ### Prerequisites
